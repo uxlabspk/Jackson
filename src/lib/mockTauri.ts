@@ -7,7 +7,7 @@ import { SAMPLE } from "../pages/Gallery";
 
 const now = new Date().toISOString();
 const settings = {
-  user_name: "Muhammad", server_url: "http://127.0.0.1:8080", api_key: "", autostart_server: true,
+  user_name: "Muhammad", provider: location.hash.includes("gemini") ? "gemini" : "local", gemini_api_key: "demo", gemini_model: "gemini-flash-latest", gemini_url: "", server_url: "http://127.0.0.1:8080", api_key: "", autostart_server: true,
   server_binary: "/home/user/llama.cpp/llama-server", model_path: "/home/user/.models/Qwen3.5-4B-Q4_K_M.gguf",
   mmproj_path: "", port: 8080, ctx_size: 8192, gpu_layers: 99, threads: 6, batch_size: 512, extra_args: "",
   temperature: 0.6, top_p: 0.9, top_k: 20, repeat_penalty: 1.05, max_tokens: 1024, seed: -1, thinking: false,
@@ -56,7 +56,8 @@ const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
   workspace_test: () => "Page /index.html (1280px wide), title \"Bakery\"\nJavaScript errors: none\nLayout: fits the window width",
   get_settings: () => settings,
   save_settings: () => null,
-  server_status: () => ({ managed_running: true, healthy: true, error: null, info: { n_ctx: 8192, model_path: settings.model_path } }),
+  gemini_models: () => ["gemini-flash-latest", "gemini-helium"],
+  server_status: () => ({ provider: settings.provider, managed_running: true, healthy: true, error: null, info: { n_ctx: 8192, model_path: settings.model_path } }),
   server_detect: () => ({ binaries: [settings.server_binary], models: [{ path: settings.model_path, name: "Qwen3.5-4B-Q4_K_M.gguf", size_mb: 2600, is_mmproj: false }] }),
   server_logs: () => ["llama server listening at http://127.0.0.1:8080"],
   list_conversations: () => [conv("c1", "How does a web request work?", true), conv("c2", "Tea recipe flowchart"), conv("c3", "Reminder to call mom")],

@@ -3,6 +3,7 @@ import { Check, Code2, Copy, Download, Eye, X } from "lucide-react";
 import { KIND_EXT, useArtifact } from "../lib/artifact";
 import { saveTextFile } from "../lib/files";
 import { HtmlView, MermaidView, SvgView } from "./rich/RichBlock";
+import { SidePanel } from "./SidePanel";
 import { cx } from "./ui";
 
 /** Right-hand panel showing a diagram / SVG / HTML / long code block at full size. */
@@ -29,7 +30,7 @@ export function ArtifactPanel() {
   const canPreview = current.kind !== "code";
 
   return (
-    <aside className="flex h-full w-[min(46%,720px)] min-w-[340px] shrink-0 flex-col border-l border-line bg-bg">
+    <SidePanel>
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-3">
         <span className="truncate text-[13px] font-medium">{current.title}</span>
         {canPreview && (
@@ -86,6 +87,6 @@ export function ArtifactPanel() {
           </>
         )}
       </div>
-    </aside>
+    </SidePanel>
   );
 }

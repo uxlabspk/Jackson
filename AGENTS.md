@@ -13,7 +13,7 @@ It is *not* LearnForge. Ignore `../AGENTS.md`, which describes a different proje
    - UI work without the backend: run `npx vite`, open `http://127.0.0.1:1420/#/demo` (mock IPC) or `#/gallery` (all rich blocks). Headless screenshot: `google-chrome --headless=new --screenshot=out.png --window-size=1280,800 --virtual-time-budget=15000 URL`
 4. Update `PROGRESS.md` when you finish: tick the task and add a line to the log with what changed and the test results. Report real results only.
 5. Rules:
-   - Free/local components only. No cloud APIs.
+   - Local by default. The only cloud API is Gemini, opt-in from Settings (user request, 2026-12-27). Don't add others or make it the default.
    - The model never gets a shell. File tools stay inside `allowed_folders`.
    - Dots run read-only.
    - Prompts stay compact (the target is a 4B model).

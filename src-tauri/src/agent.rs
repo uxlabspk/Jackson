@@ -125,7 +125,7 @@ pub fn parse_text_tool_call(content: &str, offered: &[ToolSpec]) -> Option<ToolC
     if !trimmed.contains("<tool_call>") {
         if let Some((name, args, _, _)) = parse_xml_tool_call(trimmed) {
             if offered.iter().any(|t| t.name == name) {
-                return Some(ToolCall { id: format!("call_txt_{}", &db::new_id()[..8]), name, arguments: Value::Object(args).to_string() });
+                return Some(ToolCall { id: format!("call_txt_{}", &db::new_id()[..8]), name, arguments: Value::Object(args).to_string(), ..Default::default() });
             }
         }
     }
@@ -163,6 +163,7 @@ pub fn parse_text_tool_call(content: &str, offered: &[ToolSpec]) -> Option<ToolC
         id: format!("call_txt_{}", &db::new_id()[..8]),
         name: name.to_string(),
         arguments,
+        ..Default::default()
     })
 }
 
@@ -190,7 +191,13 @@ fn tool_calls_json(calls: &[ToolCall]) -> Value {
     Value::Array(
         calls
             .iter()
-            .map(|c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}}))
+            .map(|c| {
+                let mut v = json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}});
+                if let Some(x) = &c.extra_content {
+                    v["extra_content"] = x.clone();
+                }
+                v
+            })
             .collect(),
     )
 }
@@ -289,7 +296,8 @@ pub async fn agent_loop(
     // tools, so the model replies with the code block, which is saved under these paths in order.
     let mut awaiting: std::collections::VecDeque<(String, bool)> = Default::default(); // (path, append)
     let mut awaiting_tries = 0;
-    let mut prefill_failed = false;
+    // Assistant prefill is a llama-server feature; Gemini is just asked for the block.
+    let mut prefill_failed = s.is_gemini();
     // Last output of each non-writing call, to spot identical repeats (cleared when a file changes).
     let mut repeat_seen: std::collections::HashMap<String, String> = Default::default();
     let mut repeats = 0usize;
@@ -408,6 +416,7 @@ pub async fn agent_loop(
                             id,
                             name: "ws_write_file".into(),
                             arguments: json!({"path": want, "content": body, "append": append || *cont}).to_string(),
+                            ..Default::default()
                         });
                     }
                 }
@@ -478,7 +487,7 @@ pub async fn agent_loop(
                     if *truncated {
                         truncated_files.push((id.clone(), p.clone(), last_line(body)));
                     }
-                    synthetic.push(ToolCall { id, name: "ws_write_file".into(), arguments: json!({"path": p, "content": body, "append": append}).to_string() });
+                    synthetic.push(ToolCall { id, name: "ws_write_file".into(), arguments: json!({"path": p, "content": body, "append": append}).to_string(), ..Default::default() });
                 }
             }
             // Unnamed blocks left over may be saved by a ws_write_file call in a later round.

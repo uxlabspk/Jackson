@@ -3,6 +3,10 @@ import { invoke } from "@tauri-apps/api/core";
 
 export interface Settings {
   user_name: string;
+  provider: "local" | "gemini";
+  gemini_api_key: string;
+  gemini_model: string;
+  gemini_url: string;
   server_url: string;
   api_key: string;
   autostart_server: boolean;
@@ -211,6 +215,7 @@ export interface DotRun {
 }
 
 export interface ServerStatus {
+  provider: Settings["provider"];
   managed_running: boolean;
   healthy: boolean;
   error: string | null;
@@ -256,6 +261,7 @@ export const api = {
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
 
   serverStatus: () => invoke<ServerStatus>("server_status"),
+  geminiModels: (apiKey: string) => invoke<string[]>("gemini_models", { apiKey }),
   serverDetect: () => invoke<Detected>("server_detect"),
   serverStart: () => invoke<void>("server_start"),
   serverStop: () => invoke<void>("server_stop"),

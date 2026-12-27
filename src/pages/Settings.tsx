@@ -31,6 +31,7 @@ export default function SettingsPage() {
   const server = useChat((st) => st.server);
   const setServer = useChat((st) => st.setServer);
   const logRef = useRef<HTMLPreElement>(null);
+  const [geminiModels, setGeminiModels] = useState<string[]>([]);
   const [autostart, setAutostartState] = useState(false);
   const [deleteText, setDeleteText] = useState("");
   const [dataMsg, setDataMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -64,6 +65,7 @@ export default function SettingsPage() {
     await api.saveSettings(next);
     setSaved(next);
     applyTheme(next.theme);
+    refreshStatus();
   };
 
   const refreshStatus = async () => {
@@ -125,6 +127,23 @@ export default function SettingsPage() {
     refreshStatus();
   };
 
+  const loadGeminiModels = async () => {
+    setBusy("models");
+    setMsg(null);
+    try {
+      const ids = await api.geminiModels(s.gemini_api_key);
+      setGeminiModels(ids);
+      setMsg(
+        ids.length
+          ? { ok: true, text: `Key works. ${ids.length} chat models available; pick one from the dropdown.` }
+          : { ok: false, text: "Google returned no chat models for this key. Type a model name instead." },
+      );
+    } catch (e) {
+      setMsg({ ok: false, text: errMsg(e) });
+    }
+    setBusy(null);
+  };
+
   const models = detected?.models.filter((m) => !m.is_mmproj) ?? [];
   const mmprojs = detected?.models.filter((m) => m.is_mmproj) ?? [];
 
@@ -140,7 +159,62 @@ export default function SettingsPage() {
           }
         />
 
-        <Section title="Model server" desc="Jackson talks to llama.cpp's llama-server. Let Jackson run it for you, or connect to one you started yourself.">
+        <Section title="Model provider">
+          <Row label="Answer with" hint="Applies to chat, dots and the daily brief after you save.">
+            <select
+              value={s.provider}
+              onChange={(e) => {
+                up({ provider: e.target.value as Settings["provider"] });
+                setMsg(null);
+              }}
+              aria-label="Model provider"
+              className="h-8 rounded-lg border border-line bg-elev px-2 text-[13px]"
+            >
+              <option value="local">Local model</option>
+              <option value="gemini">Google Gemini</option>
+            </select>
+          </Row>
+          {s.provider === "gemini" && (
+            <>
+              <p className="text-[12.5px] text-warn">
+                Gemini runs in Google's cloud. Your messages, attached files, relevant memories, tool results and background dot data are sent to Google.
+              </p>
+              <Field label="Gemini API key" hint="Create one at aistudio.google.com/apikey. Stored unencrypted in Jackson's local database and left out of backups.">
+                <Input type="password" autoComplete="off" value={s.gemini_api_key} onChange={(e) => up({ gemini_api_key: e.target.value })} />
+              </Field>
+              <Field label="Gemini model" hint="Load the list to see what your key can use, or type a model name.">
+                <div className="flex gap-2">
+                  {geminiModels.length > 0 ? (
+                    <select
+                      value={s.gemini_model}
+                      onChange={(e) => up({ gemini_model: e.target.value })}
+                      aria-label="Gemini model"
+                      className="h-8.5 w-full min-w-0 rounded-lg border border-line bg-elev px-2 text-[13px]"
+                    >
+                      {!geminiModels.includes(s.gemini_model) && <option value={s.gemini_model}>{s.gemini_model || "Choose a model…"}</option>}
+                      {geminiModels.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <Input value={s.gemini_model} onChange={(e) => up({ gemini_model: e.target.value })} />
+                  )}
+                  <Button onClick={loadGeminiModels} disabled={!!busy || !s.gemini_api_key.trim()} className="shrink-0">
+                    {busy === "models" ? <Loader2 size={13} className="animate-spin" /> : <Search size={13} />} Load models
+                  </Button>
+                  <Button onClick={test} disabled={!!busy || !s.gemini_api_key.trim()} className="shrink-0">
+                    {busy === "test" ? <Loader2 size={13} className="animate-spin" /> : <Zap size={13} />} Test
+                  </Button>
+                </div>
+              </Field>
+              {msg && <div className={cx("text-[12.5px]", msg.ok ? "text-ok" : "text-bad")}>{msg.text}</div>}
+            </>
+          )}
+        </Section>
+
+        {s.provider === "local" && <Section title="Model server" desc="Jackson talks to llama.cpp's llama-server. Let Jackson run it for you, or connect to one you started yourself.">
           <div className="flex items-center gap-3 rounded-xl border border-line bg-panel px-3.5 py-2.5 text-[13px]">
             <span className={cx("h-2.5 w-2.5 rounded-full", server?.healthy ? "bg-ok" : server?.managed_running ? "bg-warn animate-pulse" : "bg-bad")} />
             <div className="flex-1">
@@ -243,9 +317,9 @@ export default function SettingsPage() {
               </pre>
             )}
           </div>
-        </Section>
+        </Section>}
 
-        <Section title="Generation">
+        <Section title="Generation" desc={s.provider === "gemini" ? "Top-k, repeat penalty and seed only apply to local models." : undefined}>
           <div className="grid grid-cols-2 gap-x-6 gap-y-3.5 sm:grid-cols-3">
             <Field label="Temperature">
               <Num value={s.temperature} step={0.05} min={0} max={2} onChange={(n) => up({ temperature: n })} />

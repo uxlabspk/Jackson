@@ -63,6 +63,7 @@ export default function ChatPage() {
   };
 
   const offline = server !== null && !server.healthy;
+  const gemini = server?.provider === "gemini";
   const empty = messages.length === 0 && !live;
 
   return (
@@ -82,7 +83,7 @@ export default function ChatPage() {
           {empty ? (
             <div className="flex min-h-[60vh] flex-col justify-center">
               <h1 className="text-[26px] font-semibold tracking-tight">{greeting()}.</h1>
-              <p className="mt-1 text-[15px] text-muted">I'm Jackson. I run entirely on this computer. How can I help?</p>
+              <p className="mt-1 text-[15px] text-muted">I'm Jackson. {gemini ? "I'm using Google Gemini right now." : "I run entirely on this computer."} How can I help?</p>
               <div className="mt-7 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 {STARTERS.map((s) => (
                   <button
@@ -123,14 +124,14 @@ export default function ChatPage() {
         )}
         {offline && !lastError && (
           <div className="mb-2 flex items-center justify-between rounded-xl border border-line bg-panel px-3 py-2 text-[12.5px] text-muted">
-            <span>The local model isn't running.</span>
+            <span>{gemini ? "Gemini isn't set up yet." : "The local model isn't running."}</span>
             <button className="font-medium text-accent" onClick={() => setPage("settings")}>
-              Start it in Settings →
+              {gemini ? "Add your key in Settings →" : "Start it in Settings →"}
             </button>
           </div>
         )}
         <Composer onSend={send} onStop={stop} busy={!!live} contextUsed={contextUsed} autoFocusKey={currentId} />
-        <div className="mt-1.5 text-center text-[11px] text-faint">Jackson runs locally and can make mistakes. Check important facts.</div>
+        <div className="mt-1.5 text-center text-[11px] text-faint">{gemini ? "Chats are sent to Google Gemini." : "Jackson runs locally."} Jackson can make mistakes. Check important facts.</div>
       </div>
     </div>
     {artifactOpen ? <ArtifactPanel /> : showWorkspace && currentId ? <WorkspacePanel conversationId={currentId} /> : null}

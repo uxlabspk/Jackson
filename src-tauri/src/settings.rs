@@ -2,10 +2,18 @@ use crate::db::Db;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+pub const GEMINI_CONTEXT: u32 = 65_536;
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
     pub user_name: String,
+    /// Which backend answers: "local" (llama-server) or "gemini" (Google's cloud API, opt-in).
+    pub provider: String,
+    pub gemini_api_key: String,
+    pub gemini_model: String,
+    /// Gemini's OpenAI-compatible endpoint.
+    pub gemini_url: String,
     /// Base URL of llama-server (OpenAI-compatible).
     pub server_url: String,
     pub api_key: String,
@@ -45,6 +53,10 @@ impl Default for Settings {
         let home = dirs::home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_default();
         Settings {
             user_name: String::new(),
+            provider: "local".into(),
+            gemini_api_key: String::new(),
+            gemini_model: "gemini-flash-latest".into(),
+            gemini_url: "https://generativelanguage.googleapis.com/v1beta/openai".into(),
             server_url: "http://127.0.0.1:8080".into(),
             api_key: String::new(),
             autostart_server: false,
@@ -92,6 +104,15 @@ impl Settings {
 
     pub fn save(&self, db: &Db) -> Result<()> {
         db.set_setting("settings", &serde_json::to_string(self)?)
+    }
+
+    pub fn is_gemini(&self) -> bool {
+        self.provider == "gemini"
+    }
+
+    /// Context budget for prompts. Gemini accepts far more; this caps cost and free-tier token use.
+    pub fn context_tokens(&self) -> u32 {
+        if self.is_gemini() { GEMINI_CONTEXT } else { self.ctx_size }
     }
 
     pub fn base_url(&self) -> String {

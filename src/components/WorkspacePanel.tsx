@@ -5,6 +5,7 @@ import { Code2, ExternalLink, Eye, FileCode2, FolderDown, Loader2, Monitor, Refr
 import { api, errMsg, type WorkspaceInfo } from "../lib/api";
 import { useChat } from "../lib/store";
 import { humanSize } from "./Attachments";
+import { SidePanel } from "./SidePanel";
 import { cx } from "./ui";
 
 /** Right panel: live preview + files of this chat's project folder (~/.jackson/chat/<id>). */
@@ -70,7 +71,7 @@ export function WorkspacePanel({ conversationId }: { conversationId: string }) {
   const empty = info && info.files.length === 0;
 
   return (
-    <aside className="flex h-full w-[min(50%,760px)] min-w-[360px] shrink-0 flex-col border-l border-line bg-bg">
+    <SidePanel>
       <div className="flex h-12 shrink-0 items-center gap-1.5 border-b border-line px-3">
         <span className="mr-1 text-[13px] font-medium">Project</span>
         <div className="flex rounded-md bg-panel p-0.5 text-[12px]">
@@ -191,6 +192,6 @@ export function WorkspacePanel({ conversationId }: { conversationId: string }) {
           </div>
         )}
       </div>
-    </aside>
+    </SidePanel>
   );
 }

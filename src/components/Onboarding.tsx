@@ -98,7 +98,7 @@ export function Onboarding({ initial, onDone }: { initial: Settings; onDone: () 
             <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-fg text-[18px] font-bold text-bg">J</div>
             <h2 className="text-[20px] font-semibold tracking-tight">Hi, I'm Jackson.</h2>
             <p className="mt-1.5 text-[13.5px] leading-relaxed text-muted">
-              Your private assistant. I run fully on this computer: no accounts, no cloud. I can chat, draw diagrams, keep notes and reminders, and run
+              Your private assistant. By default I run fully on this computer: no accounts, no cloud. I can chat, draw diagrams, keep notes and reminders, and run
               background “dots” that watch things for you.
             </p>
             <div className="mt-5">

@@ -211,7 +211,7 @@ export default function MemoryPage() {
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-3xl px-8 py-8">
-        <PageHeader title="Memory & notes" subtitle="Everything Jackson keeps about you stays on this computer." />
+        <PageHeader title="Memory & notes" subtitle="Stored on this computer. If you use Gemini, relevant items are sent to Google with your chats." />
         <div className="mb-5 flex gap-1 border-b border-line">
           {(
             [

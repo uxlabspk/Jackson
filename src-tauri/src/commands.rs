@@ -42,6 +42,7 @@ pub fn save_settings(app: AppHandle, state: St, settings: Settings) -> R<()> {
 
 #[derive(Serialize)]
 pub struct ServerStatus {
+    provider: String,
     managed_running: bool,
     healthy: bool,
     error: Option<String>,
@@ -57,7 +58,14 @@ pub async fn server_status(state: St<'_>) -> R<ServerStatus> {
         Err(err) => (false, Some(err.to_string())),
     };
     let info = if healthy { crate::llm::info(&state.http, &s).await.unwrap_or(json!({})) } else { json!({}) };
-    Ok(ServerStatus { managed_running, healthy, error, info })
+    Ok(ServerStatus { provider: s.provider.clone(), managed_running, healthy, error, info })
+}
+
+/// Chat models available to this Gemini key (the key may not be saved yet).
+#[tauri::command]
+pub async fn gemini_models(state: St<'_>, api_key: String) -> R<Vec<String>> {
+    let s = Settings::load(&state.db);
+    crate::llm::gemini_models(&state.http, &s.gemini_url, &api_key).await.map_err(e)
 }
 
 #[tauri::command]
@@ -286,7 +294,7 @@ async fn run_chat(app: AppHandle, state: Arc<AppState>, conversation_id: String,
     } else {
         false
     };
-    let budget = ((s.ctx_size.saturating_sub(s.max_tokens + 1600)) as f64 * 3.0 * 0.6) as usize;
+    let budget = ((s.context_tokens().saturating_sub(s.max_tokens + 1600)) as f64 * 3.0 * 0.6) as usize;
     let current_user = if current_atts.is_empty() && last_user == last_msg.content {
         None
     } else {
@@ -315,7 +323,7 @@ async fn run_chat(app: AppHandle, state: Arc<AppState>, conversation_id: String,
         let names: Vec<&str> = conv_atts.iter().map(|a| a.name.as_str()).collect();
         system.push_str(&format!("\nFiles attached in this chat: {}. Use read_attachment to read more of them.\n", names.join(", ")));
     }
-    let messages = agent::build_chat_messages(&system, &history, s.ctx_size, s.max_tokens, current_user);
+    let messages = agent::build_chat_messages(&system, &history, s.context_tokens(), s.max_tokens, current_user);
     emit("start", json!({"tools": offered.iter().map(|t| t.name.clone()).collect::<Vec<_>>()}));
 
     // Approval for MCP tools: show a card in the chat and wait (max 3 minutes).
@@ -355,7 +363,7 @@ async fn run_chat(app: AppHandle, state: Arc<AppState>, conversation_id: String,
     };
     // Coding turns write files and test them: more rounds and a bigger output budget (within context).
     // Files are long: a quarter of the context (3k–8k tokens), never more than what's left after the prompt.
-    let coding_tokens = s.max_tokens.max((s.ctx_size / 4).clamp(3072, 8192)).min(s.ctx_size.saturating_sub(3000).max(1024));
+    let coding_tokens = s.max_tokens.max((s.context_tokens() / 4).clamp(3072, 8192)).min(s.context_tokens().saturating_sub(3000).max(1024));
     let ext = agent::AgentExt {
         conversation_id: Some(&conversation_id),
         mcp: Some(&state.mcp),
@@ -417,7 +425,7 @@ async fn run_chat(app: AppHandle, state: Arc<AppState>, conversation_id: String,
                     "tokens_per_second": out.stats.tokens_per_second,
                     "elapsed_ms": out.stats.elapsed_ms,
                     "ttft_ms": out.stats.ttft_ms,
-                    "ctx_size": s.ctx_size,
+                    "ctx_size": s.context_tokens(),
                     "tools_used": out.tools_used,
                     "skill": skill.map(|k| k.name.clone()),
                 })),
@@ -585,16 +593,37 @@ pub fn read_text_file(path: String) -> R<String> {
     std::fs::read_to_string(&p).map_err(e)
 }
 
+/// Backups get copied around, so the Gemini key stays out of them.
+fn redact_gemini_key(export: &mut Value) {
+    let Some(rows) = export.pointer_mut("/tables/settings").and_then(|r| r.as_array_mut()) else { return };
+    for row in rows.iter_mut().filter(|r| r["key"] == "settings") {
+        let Some(mut s) = row["value"].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()) else { continue };
+        if let Some(o) = s.as_object_mut() {
+            o.remove("gemini_api_key");
+        }
+        row["value"] = json!(s.to_string());
+    }
+}
+
 #[tauri::command]
 pub fn export_all_data(state: St) -> R<String> {
-    let v = state.db.export_all().map_err(e)?;
+    let mut v = state.db.export_all().map_err(e)?;
+    redact_gemini_key(&mut v);
     serde_json::to_string_pretty(&v).map_err(e)
 }
 
 #[tauri::command]
 pub fn import_data(state: St, json: String) -> R<usize> {
     let v: Value = serde_json::from_str(&json).map_err(|err| format!("invalid JSON: {err}"))?;
-    state.db.import_all(&v).map_err(e)
+    let key = Settings::load(&state.db).gemini_api_key;
+    let n = state.db.import_all(&v).map_err(e)?;
+    // Backups don't contain the Gemini key: keep the one already on this computer.
+    let mut s = Settings::load(&state.db);
+    if s.gemini_api_key.is_empty() && !key.is_empty() {
+        s.gemini_api_key = key;
+        s.save(&state.db).map_err(e)?;
+    }
+    Ok(n)
 }
 
 #[tauri::command]
@@ -895,4 +924,20 @@ pub async fn workspace_test(app: AppHandle, state: St<'_>, conversation_id: Stri
 #[tauri::command]
 pub fn workspace_export(conversation_id: String, destination: String, overwrite: bool) -> R<String> {
     crate::workspace::export_to(&conversation_id, &destination, overwrite).map_err(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_omits_gemini_key() {
+        let db = db::Db::open_memory().unwrap();
+        Settings { gemini_api_key: "secret-key".into(), user_name: "Ada".into(), ..Settings::default() }.save(&db).unwrap();
+        let mut v = db.export_all().unwrap();
+        redact_gemini_key(&mut v);
+        let t = v.to_string();
+        assert!(!t.contains("secret-key"));
+        assert!(t.contains("Ada"));
+    }
 }

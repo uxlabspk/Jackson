@@ -15,7 +15,7 @@ It runs fully offline on llama.cpp with a small model (Qwen3.5-4B or Gemma-4-E2B
 | Voice (later phase) | both | Push-to-talk using whisper.cpp `whisper-server` for STT and Piper for TTS, both free and local, both optional. |
 | Screen/vision (later phase) | dots | Gemma-4-E2B with mmproj (already in `~/.models`) to answer questions about a screenshot or image. |
 
-Non-goals: cloud APIs, accounts, telemetry, arbitrary shell execution by the model.
+Non-goals: cloud APIs (except opt-in Gemini, chosen in Settings), accounts, telemetry, arbitrary shell execution by the model.
 
 ## 2. Target machine (verified 2026-12-26)
 

@@ -600,3 +600,43 @@ async fn repeated_identical_calls_end_the_loop() {
     assert_eq!(reqs.len(), 6, "loop stopped after three repeats");
     jackson_lib::workspace::remove_all(conv).unwrap();
 }
+
+#[tokio::test]
+async fn gemini_parallel_calls_keep_signatures() {
+    let call = |id: &str, expr: &str, sig: Option<&str>| {
+        let mut c = tool_chunk(id, "calculator", &json!({"expression": expr}).to_string());
+        if let Some(sig) = sig {
+            c["choices"][0]["delta"]["tool_calls"][0]["extra_content"] = json!({"google": {"thought_signature": sig}});
+        }
+        c
+    };
+    // Both calls claim index 0, as Gemini can do.
+    let mock = start(vec![
+        Reply::Sse(vec![call("a", "6*7", Some("sig-1")), call("b", "2+3", None), finish("tool_calls")]),
+        Reply::Sse(vec![content_chunk("42 and 5"), finish("stop")]),
+    ])
+    .await;
+    let s = Settings {
+        provider: "gemini".into(),
+        gemini_api_key: "k".into(),
+        gemini_url: mock.url.clone(),
+        server_url: "http://127.0.0.1:1".into(),
+        ..Settings::default()
+    };
+    let db = Db::open_memory().unwrap();
+    let msgs = vec![json!({"role": "user", "content": "6*7 and 2+3"})];
+    let out = agent::agent_loop(
+        &db, &reqwest::Client::new(), &s, msgs, agent::all_tools(), false,
+        &agent::AgentExt::default(), Arc::new(AtomicBool::new(false)), &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.content, "42 and 5");
+    assert_eq!(out.tools_used.len(), 2);
+    let reqs = mock.requests.lock().unwrap();
+    assert_eq!(reqs[0]["model"], "gemini-flash-latest");
+    assert!(reqs[0].get("top_k").is_none());
+    let sent = reqs[1]["messages"].as_array().unwrap().iter().find(|m| m.get("tool_calls").is_some()).unwrap();
+    assert_eq!(sent.pointer("/tool_calls/0/extra_content/google/thought_signature").unwrap(), "sig-1");
+    assert_eq!(sent["tool_calls"].as_array().unwrap().len(), 2);
+}

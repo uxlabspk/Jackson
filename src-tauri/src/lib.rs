@@ -273,6 +273,7 @@ pub fn run() {
             commands::save_settings,
             commands::server_status,
             commands::server_detect,
+            commands::gemini_models,
             commands::server_start,
             commands::server_stop,
             commands::server_logs,

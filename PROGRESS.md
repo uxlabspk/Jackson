@@ -287,3 +287,12 @@
     - The probe also reports 6 s after DOMContentLoaded and lists still-loading remote resources.
   - Tests: Vitest 24 ✅ (new: batching/order, liveView). `cargo test` 48 unit ✅ (new: slow-resource summary), 22 mock ✅. Build ✅. Clippy: 2 existing warnings.
   - Not verified: a live run in the real Tauri window (separate web process, UI-call timeout under a real hang).
+- **2026-12-27 (claude):** Gemini as an optional provider (user request; local stays the default).
+  - Settings → Model provider: local/Gemini switch, API key, model list from the key, test. `settings.rs` (`provider`, `gemini_*`), `llm.rs` (request body, thought signatures, parallel calls sharing an index, error text), command `gemini_models`.
+  - Prompt budget is 65,536 tokens on Gemini; replies get 8,192 extra tokens because thinking counts towards the limit. The status poll never calls Google.
+  - The key is stored unencrypted in the local database, left out of exports, and kept on import.
+  - Tests: Vitest 24 ✅. `cargo test` 52 unit ✅, 23 mock ✅ (new: Gemini parallel tool calls and signatures). Build ✅.
+  - Not verified: a live reply from Gemini (no API key available).
+- **2026-12-27 (claude):** User report: "Load models" didn't fill the Gemini model dropdown. Replaced the `<datalist>` (filters by the current text, weak WebKitGTK support) with a real `<select>` once models load; an empty list now says so. Tests: Vitest 24 ✅, `cargo test` 52 unit ✅, 23 mock ✅, build ✅; the click was checked in headless Chrome with mock data, not in WebKitGTK or with a real key.
+- **2026-12-27 (claude):** Resizable side panel (user request). New `src/components/SidePanel.tsx` wraps `ArtifactPanel` and `WorkspacePanel`: drag the left edge, double-click to reset, arrow keys when focused. Width is shared and kept in localStorage; panel and chat each keep at least 340 px.
+  - Tests: Vitest 24 ✅, `cargo test` 52 unit ✅, 23 mock ✅, build ✅. Drag over a preview iframe checked in headless Chrome (549 → 698 → 397 px, clamped at 804 and 340). Not checked in the real WebKitGTK window.
