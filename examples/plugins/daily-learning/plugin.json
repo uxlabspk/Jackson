@@ -1,0 +1,10 @@
+{
+  "name": "daily-learning",
+  "version": "1.0.0",
+  "description": "A word-of-the-day skill and a morning learning dot.",
+  "author": "Jackson examples",
+  "skills": "skills",
+  "dots": [
+    { "title": "Word of the day", "instruction": "Teach me one useful English word: meaning, pronunciation hint and two example sentences.", "schedule": "daily@08:30" }
+  ]
+}
