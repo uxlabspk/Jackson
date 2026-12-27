@@ -541,7 +541,8 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Stri
         "fetch_feed" => web::fetch_feed(ctx.http, arg_str(args, "url")?, arg_u64(args, "limit").unwrap_or(8) as usize).await,
         _ => Err(anyhow!("tool '{name}' not implemented")),
     }?;
-    Ok(truncate(&out, MAX_TOOL_OUTPUT))
+    // ws_read_file pages its own output and says where to continue; cutting it again would hide text.
+    Ok(truncate(&out, if name == "ws_read_file" { MAX_TOOL_OUTPUT * 2 + 300 } else { MAX_TOOL_OUTPUT }))
 }
 
 #[cfg(test)]
@@ -557,6 +558,17 @@ mod tests {
         // read-only excludes writers
         let names: Vec<_> = select("remember my name is Ali", true, 6).iter().map(|t| t.name).collect();
         assert!(!names.contains(&"remember"));
+    }
+
+    #[tokio::test]
+    async fn reading_a_project_file_shows_all_it_claims() {
+        let conv = "ws-read-cap";
+        crate::workspace::write(conv, "a.md", &format!("{}END", "x".repeat(3000)), false).unwrap();
+        let (db, http, settings) = (Db::open_memory().unwrap(), reqwest::Client::new(), Settings::default());
+        let ctx = ToolCtx { db: &db, http: &http, settings: &settings, read_only: false, conversation_id: Some(conv), mcp: None, approve: None, browser: None };
+        let out = execute(&ctx, "ws_read_file", &json!({"path": "a.md"})).await.unwrap();
+        assert!(out.ends_with("END"), "{}", &out[out.len() - 40..]);
+        crate::workspace::remove_all(conv).unwrap();
     }
 
     #[test]

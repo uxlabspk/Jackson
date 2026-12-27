@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, CalendarClock, Network, Newspaper, Palette, Sigma, TriangleAlert, X } from "lucide-react";
+import { ArrowDown, CalendarClock, Network, Newspaper, Presentation, Sigma, TriangleAlert, X } from "lucide-react";
 import { useChat } from "../lib/store";
 import { MessageList } from "../components/MessageList";
 import { Composer } from "../components/Composer";
@@ -12,7 +12,7 @@ import { useArtifact, type ArtifactKind } from "../lib/artifact";
 const STARTERS = [
   { icon: <FolderCode size={15} />, text: "Build me a landing page for a coffee shop and test it" },
   { icon: <Network size={15} />, text: "Draw a flowchart of how a web request reaches a server" },
-  { icon: <Palette size={15} />, text: "Make an SVG icon of a coffee cup" },
+  { icon: <Presentation size={15} />, text: "Make a 6-slide presentation about renewable energy" },
   { icon: <Sigma size={15} />, text: "Explain the quadratic formula with the math written out" },
   { icon: <CalendarClock size={15} />, text: "Remind me to stretch in 45 minutes" },
   { icon: <Newspaper size={15} />, text: "What's on the Hacker News front page? https://hnrss.org/frontpage" },

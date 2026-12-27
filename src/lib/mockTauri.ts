@@ -33,6 +33,7 @@ const skills = [
   { id: "email-writer", name: "Email writer", description: "Write clear, friendly emails.", triggers: ["email"], tools: [], body: "When writing an email…", source: "user", path: "", enabled: true },
   { id: "study-buddy", name: "Study buddy", description: "Teach a topic step by step with a diagram and a quick quiz.", triggers: ["teach me"], tools: [], body: "Teach like a tutor…", source: "user", path: "", enabled: true },
   { id: "meeting-notes", name: "Meeting notes", description: "Turn rough meeting notes into decisions and action items.", triggers: ["meeting"], tools: ["create_note"], body: "Format…", source: "user", path: "", enabled: false },
+  { id: "slides", name: "Slides", description: "Create PowerPoint slide decks (.pptx) from a topic, notes or a document.", triggers: [], tools: ["ws_write_file"], body: "Write the deck as Markdown…", source: "user", path: "", enabled: true },
   { id: "github-helper:pr-review", name: "PR review", description: "Review a pull request diff for bugs.", triggers: [], tools: [], body: "…", source: "github-helper", path: "", enabled: true },
 ];
 const srv = (name: string, extra: Record<string, unknown>) => ({ name, transport: "stdio", command: "npx", args: [], env: {}, url: "", headers: {}, enabled: true, approval: "ask", allow_in_dots: false, plugin: null, ...extra });
@@ -53,6 +54,7 @@ const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
   workspace_info: () => ({ root: "~/.jackson/chat/c1", preview_url: "http://127.0.0.1:8765/", files: [
     { path: "index.html", size: 1962, modified: 0 }, { path: "script.js", size: 724, modified: 0 }, { path: "style.css", size: 1864, modified: 0 }] }),
   workspace_read: () => "<!doctype html>\n<html>…</html>",
+  workspace_open: () => null,
   workspace_test: () => "Page /index.html (1280px wide), title \"Bakery\"\nJavaScript errors: none\nLayout: fits the window width",
   get_settings: () => settings,
   save_settings: () => null,

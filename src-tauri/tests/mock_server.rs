@@ -640,3 +640,77 @@ async fn gemini_parallel_calls_keep_signatures() {
     assert_eq!(sent.pointer("/tool_calls/0/extra_content/google/thought_signature").unwrap(), "sig-1");
     assert_eq!(sent["tool_calls"].as_array().unwrap().len(), 2);
 }
+
+// ---------------- office files ----------------
+
+async fn office_run(script: Vec<Reply>, conv: &str) -> (agent::LoopOutput, Vec<Value>) {
+    std::env::set_var("JACKSON_WORKSPACE_DIR", std::env::temp_dir().join("jackson-mock-ws"));
+    let _ = jackson_lib::workspace::remove_all(conv);
+    let mock = start(script).await;
+    let db = Db::open_memory().unwrap();
+    let ext = agent::AgentExt {
+        conversation_id: Some(conv), file_blocks: true, max_rounds: Some(agent::CODING_ROUNDS),
+        office: Some(jackson_lib::office::Kind::Slides), ..Default::default()
+    };
+    let msgs = vec![json!({"role": "user", "content": "make slides about tea"})];
+    let out = agent::agent_loop(&db, &reqwest::Client::new(), &settings(&mock.url), msgs, agent::coding_tools("x"), false, &ext, Arc::new(AtomicBool::new(false)), &mut |_| {}).await.unwrap();
+    let reqs = mock.requests.lock().unwrap().clone();
+    (out, reqs)
+}
+
+#[tokio::test]
+async fn slides_from_a_call_then_markdown() {
+    let conv = "mock-office-call";
+    let (out, reqs) = office_run(
+        vec![
+            Reply::Sse(vec![tool_chunk("a", "ws_write_file", "{\"path\": \"tea.pptx\"}"), finish("tool_calls")]),
+            Reply::Sse(vec![content_chunk("# Tea\nA short history\n\n## Origins\n- Yunnan\n"), finish("stop")]),
+            Reply::Sse(vec![content_chunk("Your deck is ready."), finish("stop")]),
+        ],
+        conv,
+    )
+    .await;
+    assert_eq!(out.content, "Your deck is ready.");
+    assert!(serde_json::to_string(&reqs[1]["messages"]).unwrap().contains("tea.pptx as Markdown"));
+    let after = serde_json::to_string(&reqs[2]["messages"]).unwrap();
+    assert!(after.contains("2 slides") && !after.contains("cut off"), "a forgotten closing fence is not a cut-off file: {after}");
+    let file = jackson_lib::workspace::resolve(conv, "tea.pptx").unwrap();
+    assert!(std::fs::read(file).unwrap().starts_with(b"PK"), "a real zip package");
+    jackson_lib::workspace::remove_all(conv).unwrap();
+}
+
+#[tokio::test]
+async fn slides_described_in_chat_get_a_nudge_and_unnamed_blocks_are_saved() {
+    let conv = "mock-office-nudge";
+    let (out, reqs) = office_run(
+        vec![
+            Reply::Sse(vec![content_chunk("Slide 1: Origins. Slide 2: Trade."), finish("stop")]),
+            Reply::Sse(vec![content_chunk("```pptx\n# Green Tea\nIntro\n## Origins\n- Yunnan\n```"), finish("stop")]),
+            Reply::Sse(vec![content_chunk("Done."), finish("stop")]),
+        ],
+        conv,
+    )
+    .await;
+    assert_eq!(out.content, "Done.");
+    assert!(serde_json::to_string(&reqs[1]["messages"]).unwrap().contains("No pptx file was saved"));
+    assert_eq!(jackson_lib::workspace::list(conv).unwrap()[0].path, "green-tea.pptx");
+    jackson_lib::workspace::remove_all(conv).unwrap();
+}
+
+#[tokio::test]
+async fn finished_office_file_is_not_written_again() {
+    let conv = "mock-office-loop";
+    let (out, reqs) = office_run(
+        vec![
+            Reply::Sse(vec![content_chunk("```pptx tea.pptx\n# Tea\nIntro\n## Origins\n- Yunnan\n```"), finish("stop")]),
+            Reply::Sse(vec![tool_chunk("b", "ws_write_file", "{\"path\": \"tea.pptx\"}"), finish("tool_calls")]),
+            Reply::Sse(vec![content_chunk("Saved your deck."), finish("stop")]),
+        ],
+        conv,
+    )
+    .await;
+    assert_eq!(out.content, "Saved your deck.");
+    assert_eq!(reqs.len(), 3);
+    assert!(!serde_json::to_string(&reqs[2]["messages"]).unwrap().contains("Ready to save"), "no second round of content");
+    jackson_lib::workspace::remove_all(conv).unwrap();
+}

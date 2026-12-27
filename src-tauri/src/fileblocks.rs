@@ -22,6 +22,7 @@ pub struct FileBlock {
 const EXTS: &[&str] = &[
     "html", "htm", "css", "js", "mjs", "cjs", "ts", "tsx", "jsx", "json", "svg", "md", "txt", "xml", "py", "rs", "go",
     "java", "c", "h", "cpp", "sh", "yaml", "yml", "toml", "csv", "webmanifest", "ini", "sql", "vue", "svelte", "php", "rb",
+    "pptx", "docx", "xlsx",
 ];
 
 /// Is `s` a plausible relative file path like `index.html` or `css/style.css`?
@@ -114,8 +115,17 @@ pub fn segments(text: &str) -> Vec<Segment> {
             out.push(Segment::Text(buf.join("\n")));
             buf.clear();
         }
+        // The Markdown source of a document may itself contain code blocks (```python … ```).
+        let nests = path.as_deref().or(Some(info)).map(|p| p.ends_with("docx") || p.ends_with("pptx")).unwrap_or(false);
         let mut j = i + 1;
-        while j < lines.len() && !(is_fence(lines[j]).map(|r| r.is_empty()).unwrap_or(false)) {
+        let mut inner = false;
+        while j < lines.len() {
+            match is_fence(lines[j]) {
+                Some("") if inner => inner = false,
+                Some("") => break,
+                Some(_) if nests => inner = true,
+                _ => {}
+            }
             j += 1;
         }
         let closed = j < lines.len();
@@ -246,6 +256,13 @@ mod tests {
         assert_eq!(seg.len(), 4);
         assert!(matches!(&seg[1], Segment::Code { lang, path: None, content, .. } if lang == "html" && content == "<p>a</p>\n"));
         assert!(matches!(&seg[3], Segment::Code { path: Some(p), .. } if p == "style.css"));
+    }
+
+    #[test]
+    fn document_blocks_may_contain_code_blocks() {
+        let seg = segments("```docx guide.docx\n# Guide\n```python\nx = 1\n```\nEnd\n```\nDone");
+        assert!(matches!(&seg[0], Segment::Code { path: Some(p), content, truncated: false, .. } if p == "guide.docx" && content.ends_with("End\n")), "{seg:?}");
+        assert_eq!(seg[1], Segment::Text("Done".into()));
     }
 
     #[test]

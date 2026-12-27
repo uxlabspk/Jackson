@@ -39,7 +39,8 @@
 | Coding workspace (`~/.jackson/chat/<id>/`, sandbox, export, save_external) | `src-tauri/src/workspace.rs` |
 | Preview server (127.0.0.1 + token, `__frame` viewport emulation, report endpoint) | `src-tauri/src/preview.rs` |
 | Agent browser (hidden WebKit window, probe JS, summarize, static fallback) | `src-tauri/src/browser.rs` |
-| Project panel UI | `src/components/WorkspacePanel.tsx` |
+| Project panel UI | `src/components/WorkspacePanel.tsx`, `src/lib/preview.ts` |
+| Office files (`.pptx`, `.docx`, `.xlsx` builders, request detection) | `src-tauri/src/office/{mod,pptx,docx,xlsx}.rs`; try one with `cargo run --example office_build -- deck.md deck.pptx` |
 | Tests | `src/__tests__/*.test.ts` (Vitest), `src-tauri/tests/mock_server.rs` (scripted fake llama-server), `src-tauri/tests/live_model.rs` (real model) |
 
 ## Phase 1: Core MVP ✅
@@ -93,6 +94,13 @@
 | W.4 | Export workspace / save content to user folder (approval card, path safety) | claude | ✅ |
 | W.5 | Coding mode: prompts, more rounds/tokens, arg compaction, cut-off detection | claude | ✅ |
 | W.6 | Workspace panel UI: preview (desktop/mobile), files, code view, test, open in browser, save to folder | claude | ✅ |
+
+## Phase 5d: Office files (slides, documents, spreadsheets)
+| # | Task | Owner | Status |
+|---|---|---|---|
+| O.1 | Builders: Markdown → `.pptx` / `.docx`, CSV → `.xlsx` (formulas, sheets), pure Rust | claude | 🟡 |
+| O.2 | Skills `slides`, `documents`, `spreadsheets`; intent routing; save through the workspace handshake | claude | 🟡 |
+| O.3 | Project panel: preview and open office files | claude | 🟡 |
 
 ## Phase 3: Voice (free/local)
 | # | Task | Owner | Status |
@@ -187,6 +195,14 @@
   - A bare name goes to `~/Desktop/<name>`.
   - Existing files are never replaced unless `overwrite`, which the card warns about.
   - From the UI, the Project panel's **Save to folder** uses a folder dialog with no approval step, and asks before overwriting. Every assistant reply also has a "Save reply as a file" button.
+
+## Office files: how it works (Phase 5d)
+- **Same path as code files**: `ws_write_file("deck.pptx")` or a ```` ```pptx deck.pptx ```` block. `workspace::write` sees the extension and calls `office::build`. Handshake, prefill, append and cut-off handling are the ones from Phase 5c.
+- **Source is kept** in the hidden `.office/` folder of the workspace (`.src` text, `.html` preview, `.sum` hash). `ws_read_file` and `ws_edit_file` work on the source and rebuild the file. If the user changed the file in their office app, that version is renamed to `<name>-edited.<ext>` before a rebuild.
+- **Routing**: `office::intent` detects requests to *create* a file (not "summarize this presentation"). `agent::office_turn` also covers follow-ups in chats that only have office files. It selects the skill by id, so the three skills have no triggers. A skill that lists `ws_write_file` in `tools:` gets file mode. If the skill is disabled, the feature is off.
+- **Slides**: `# ` title, `## ` slide, `### ` columns, tables, `Notes:`, `Theme:`. Text is shrunk to 16 pt at most, then split into "(cont.)" slides.
+- **Spreadsheets**: formulas are parsed and only known functions pass (no WEBSERVICE, HYPERLINK, DDE or external files); invalid ones are saved as text and reported to the model. `{row}`, `{prev}`, `{total}` save the model from counting rows. A Total row whose SUM stops early is extended, and the reply says so (Qwen3.5-4B got this wrong in the first live run).
+- Formulas have no cached values: Excel and LibreOffice calculate on open, but simple viewers may show them blank.
 
 ## Known issues / notes
 - **Wayland hotkey:** the Tauri global shortcut only fires under X11/XWayland focus. On GNOME Wayland, bind a custom shortcut to `jackson --quick` (single-instance forwards it). The Settings page explains this.

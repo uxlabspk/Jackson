@@ -220,6 +220,122 @@ pub fn seed() -> Result<()> {
     Ok(())
 }
 
+const FILE_TOOLS: [&str; 3] = ["ws_write_file", "ws_edit_file", "ws_read_file"];
+
+/// Office skills, added once to new and existing installs (deleting one keeps it deleted).
+/// They have no triggers: `office::intent` recognises requests for a file more precisely.
+pub fn seed_office() -> Result<()> {
+    let marker = dir().join(".seeded-office");
+    if marker.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir())?;
+    let make = |name: &str, description: &str, body: &str| Skill {
+        name: name.into(),
+        description: description.into(),
+        tools: FILE_TOOLS.iter().map(|t| t.to_string()).collect(),
+        body: body.into(),
+        ..Default::default()
+    };
+    for s in [
+        make("Slides", "Create PowerPoint slide decks (.pptx) from a topic, notes or a document.", SLIDES),
+        make("Documents", "Create Word documents (.docx) such as reports, proposals and letters.", DOCUMENTS),
+        make("Spreadsheets", "Create Excel spreadsheets (.xlsx) with formulas, such as budgets and trackers.", SPREADSHEETS),
+    ] {
+        // Don't replace a skill of the user's own that has the same name.
+        if !dir().join(slug(&s.name)).exists() {
+            save(&s)?;
+        }
+    }
+    std::fs::write(marker, "")?;
+    Ok(())
+}
+
+const SLIDES: &str = "You make real PowerPoint files. Write the deck as Markdown in ONE code block that starts with ```pptx and a short file name; Jackson converts and saves it:
+
+```pptx solar-basics.pptx
+Theme: navy
+# Deck title
+One-line subtitle
+
+## A headline that states the point
+- Short point, under 12 words
+- Another point
+Notes: what to say on this slide
+
+## Two options compared
+### Option A
+- Point
+### Option B
+- Point
+
+## The numbers
+| Item | Cost |
+|---|---|
+| Panels | $1,500 |
+```
+
+Rules:
+- Each `## ` starts a slide. Use 6 to 10 slides unless the user gives a number.
+- 3 to 5 bullets per slide. Vary the slides: bullets, `###` columns (2 to 4), tables, a `> ` quote.
+- Themes: navy, forest, sunset, plum, mono.
+- Images and charts are not supported; use a table for numbers.
+- Never invent statistics, quotes or sources. Use the user's facts, or say in the notes what to fill in.
+- To change a deck: ws_read_file, then ws_edit_file with the same file name.
+- After saving, reply with one or two sentences. Don't repeat the slides.";
+
+const DOCUMENTS: &str = "You make real Word files. Write the document as Markdown in ONE code block that starts with ```docx and a short file name; Jackson converts and saves it:
+
+```docx project-proposal.docx
+# Document title
+One-line subtitle
+
+## First section
+A paragraph with **bold** text.
+
+- Bullet
+1. Numbered step
+
+| Item | Cost |
+|---|---|
+| Design | $500 |
+```
+
+Rules:
+- One `# ` title, `## ` for sections, `### ` for sub-sections.
+- Write full, finished paragraphs, not an outline. Match the length the user asks for.
+- Use tables for comparisons, `> ` for quotes, and a line with \\newpage for a page break. Images are not supported.
+- Never invent facts, names or figures. Put missing details in [square brackets] and tell the user.
+- To change a document: ws_read_file, then ws_edit_file with the same file name.
+- After saving, reply with one or two sentences. Don't repeat the document.";
+
+const SPREADSHEETS: &str = "You make real Excel files. Write the workbook as CSV in ONE code block that starts with ```xlsx and a short file name; Jackson converts and saves it:
+
+```xlsx monthly-budget.xlsx
+# Sheet: Budget
+Item,Planned,Actual,Difference
+Rent,1000,1000,=B{row}-C{row}
+Food,300,340,=B{row}-C{row}
+Total,=SUM(B2:B{prev}),=SUM(C2:C{prev}),=B{row}-C{row}
+# Sheet: Summary
+Measure,Value
+Total spent,=Budget!C{total}
+```
+
+Rules:
+- The first line of a sheet is the header and is row 1, so data starts at row 2.
+- Use formulas for everything that can be calculated; never work out totals yourself. Don't count rows: write {row} for the current row, {prev} for the row above and {total} for a sheet's Total row.
+- Write plain numbers (1200), money as $1200, percentages as 15%, dates as 2026-01-31. Put text that contains commas in \"quotes\".
+- Standard Excel functions only. Charts, colours and macros are not supported.
+- If the user gave no numbers, use a few clearly labelled example rows and say so.
+- To change a workbook: ws_read_file, then ws_edit_file with the same file name.
+- After saving, reply with one or two sentences. Don't repeat the table.";
+
+/// Does this skill create files? Its turns use the project folder like coding turns do.
+pub fn writes_files(sk: &Skill) -> bool {
+    sk.tools.iter().any(|t| t == "ws_write_file")
+}
+
 /// Pick the skill for this turn: explicit `/id` or `/name` prefix wins, else best keyword match.
 /// Returns the skill and the message with the slash command stripped.
 pub fn select<'a>(skills: &'a [Skill], message: &str) -> (Option<&'a Skill>, String) {
@@ -306,9 +422,30 @@ mod tests {
     }
 
     #[test]
+    fn office_skills_fit_the_prompt_and_their_examples_build() {
+        for (body, kind) in [(SLIDES, crate::office::Kind::Slides), (DOCUMENTS, crate::office::Kind::Document), (SPREADSHEETS, crate::office::Kind::Sheet)] {
+            assert!(body.chars().count() <= MAX_BODY_CHARS, "{} chars", body.chars().count());
+            let example = crate::fileblocks::segments(body)
+                .into_iter()
+                .find_map(|s| match s {
+                    crate::fileblocks::Segment::Code { path: Some(p), content, .. } if crate::office::kind_of(&p) == Some(kind) => Some(content),
+                    _ => None,
+                })
+                .expect("example block");
+            let b = crate::office::build(kind, &example).unwrap();
+            assert!(b.warnings.is_empty(), "{:?}", b.warnings);
+        }
+    }
+
+    #[test]
     fn save_seed_delete() {
         seed().unwrap();
+        seed_office().unwrap();
         let all = load_all(&[], &[]);
+        for id in ["slides", "documents", "spreadsheets"] {
+            let sk = all.iter().find(|s| s.id == id).unwrap_or_else(|| panic!("{id}"));
+            assert!(writes_files(sk) && sk.body.contains("```"), "survives the SKILL.md round trip");
+        }
         assert!(all.iter().any(|s| s.id == "email-writer"));
         let id = save(&Skill { name: "My Skill!".into(), description: "d".into(), body: "b".into(), ..Default::default() }).unwrap();
         assert_eq!(id, "my-skill");

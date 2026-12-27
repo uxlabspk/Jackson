@@ -4,6 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { Code2, ExternalLink, Eye, FileCode2, FolderDown, Loader2, Monitor, RefreshCw, ScanSearch, Smartphone, X } from "lucide-react";
 import { api, errMsg, type WorkspaceInfo } from "../lib/api";
 import { useChat } from "../lib/store";
+import { canPreview, isOffice, pickPage, previewUrl } from "../lib/preview";
 import { humanSize } from "./Attachments";
 import { SidePanel } from "./SidePanel";
 import { cx } from "./ui";
@@ -29,8 +30,7 @@ export function WorkspacePanel({ conversationId }: { conversationId: string }) {
       .workspaceInfo(conversationId)
       .then((i) => {
         setInfo(i);
-        const pages = i.files.filter((f) => f.path.endsWith(".html"));
-        if (pages.length && !pages.some((p) => p.path === page)) setPage(pages.find((p) => p.path === "index.html")?.path ?? pages[0].path);
+        setPage((p) => pickPage(i.files, p));
       })
       .catch(() => {});
 
@@ -43,8 +43,14 @@ export function WorkspacePanel({ conversationId }: { conversationId: string }) {
     if (tab === "code" && file) api.workspaceRead(conversationId, file).then(setCode).catch((e) => setCode(errMsg(e)));
   }, [tab, file, rev]);
 
-  const pages = info?.files.filter((f) => f.path.endsWith(".html")) ?? [];
-  const url = info ? `${info.preview_url}${page}?r=${reload}` : "";
+  const pages = info?.files.filter((f) => canPreview(f.path)) ?? [];
+  const url = info ? previewUrl(info.preview_url, page, reload) : "";
+  const office = isOffice(page);
+
+  const openPage = () =>
+    office
+      ? api.workspaceOpen(conversationId, page).catch((e) => setMsg({ ok: false, text: errMsg(e) }))
+      : openUrl(url).catch(() => {});
 
   const test = async () => {
     setTesting(true);
@@ -86,7 +92,7 @@ export function WorkspacePanel({ conversationId }: { conversationId: string }) {
             </button>
           ))}
         </div>
-        {tab === "preview" && (
+        {tab === "preview" && !office && (
           <div className="ml-1 flex rounded-md bg-panel p-0.5">
             <button title="Desktop" onClick={() => setDevice("desktop")} className={cx("rounded p-1", device === "desktop" ? "bg-elev text-fg shadow-sm" : "text-muted")}>
               <Monitor size={13} />
@@ -100,10 +106,12 @@ export function WorkspacePanel({ conversationId }: { conversationId: string }) {
           <button className="rounded p-1.5 hover:bg-panel hover:text-fg" title="Reload" onClick={() => { load(); setReload((r) => r + 1); }}>
             <RefreshCw size={14} />
           </button>
-          <button className="rounded p-1.5 hover:bg-panel hover:text-fg disabled:opacity-40" title="Test in Jackson's browser" disabled={!!empty || testing} onClick={test}>
-            {testing ? <Loader2 size={14} className="animate-spin" /> : <ScanSearch size={14} />}
-          </button>
-          <button className="rounded p-1.5 hover:bg-panel hover:text-fg disabled:opacity-40" title="Open in your browser" disabled={!!empty} onClick={() => openUrl(url).catch(() => {})}>
+          {!office && (
+            <button className="rounded p-1.5 hover:bg-panel hover:text-fg disabled:opacity-40" title="Test in Jackson's browser" disabled={!!empty || testing} onClick={test}>
+              {testing ? <Loader2 size={14} className="animate-spin" /> : <ScanSearch size={14} />}
+            </button>
+          )}
+          <button className="rounded p-1.5 hover:bg-panel hover:text-fg disabled:opacity-40" title={office ? "Open in your office app" : "Open in your browser"} disabled={!!empty} onClick={openPage}>
             <ExternalLink size={14} />
           </button>
           <button className="rounded p-1.5 hover:bg-panel hover:text-fg disabled:opacity-40" title="Save project to a folder…" disabled={!!empty} onClick={() => save()}>
@@ -155,11 +163,11 @@ export function WorkspacePanel({ conversationId }: { conversationId: string }) {
         {empty ? (
           <div className="flex h-full flex-col items-center justify-center p-8 text-center text-[13px] text-muted">
             <FileCode2 size={26} className="mb-2 text-faint" />
-            No files yet. Ask Jackson to build something, e.g. “create a landing page for my bakery”.
+            No files yet. Ask Jackson to build something, e.g. “create a landing page for my bakery” or “make slides about our spring menu”.
             <div className="mt-2 font-mono text-[11px] text-faint">{info?.root}</div>
           </div>
         ) : tab === "preview" ? (
-          <div className={cx("h-full overflow-auto", device === "phone" ? "flex justify-center bg-panel py-4" : "")}>
+          <div className={cx("h-full overflow-auto", device === "phone" && !office ? "flex justify-center bg-panel py-4" : "")}>
             {info && (
               <iframe
                 ref={frame}
@@ -167,7 +175,7 @@ export function WorkspacePanel({ conversationId }: { conversationId: string }) {
                 title="Project preview"
                 src={url}
                 sandbox="allow-scripts allow-forms allow-modals allow-same-origin"
-                className={cx("bg-white", device === "phone" ? "h-[760px] w-[390px] rounded-2xl border border-line shadow-lg" : "h-full w-full")}
+                className={cx("bg-white", device === "phone" && !office ? "h-[760px] w-[390px] rounded-2xl border border-line shadow-lg" : "h-full w-full")}
               />
             )}
           </div>

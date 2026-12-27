@@ -3,6 +3,7 @@
 
 use crate::db::{self, Db, Message};
 use crate::llm::{self, StreamEvent, ToolCall};
+use crate::office::{self, Kind};
 use crate::prompts;
 use crate::settings::Settings;
 use crate::tools::{self, local::score, ApproveFn, Source, ToolCtx, ToolSpec};
@@ -215,6 +216,8 @@ pub struct AgentExt<'a> {
     pub max_tokens: Option<u32>,
     /// Save fenced blocks like ```html index.html as workspace files (coding mode).
     pub file_blocks: bool,
+    /// The user asked for this kind of office file: don't end the turn without one.
+    pub office: Option<Kind>,
 }
 
 /// llama-server rejected the model's tool call because the arguments weren't valid JSON.
@@ -302,6 +305,8 @@ pub async fn agent_loop(
     let mut repeat_seen: std::collections::HashMap<String, String> = Default::default();
     let mut repeats = 0usize;
     let mut written: Vec<String> = vec![];
+    // Office files saved whole and without problems this turn; asking to write them again is a loop.
+    let mut finished: Vec<String> = vec![];
 
     for round in 0..=max_rounds {
         let last_round = round == max_rounds || repeats >= 3;
@@ -389,9 +394,19 @@ pub async fn agent_loop(
         // named block, else the next unnamed block written before them.
         let mut truncated_files: Vec<(String, String, String)> = vec![]; // (call id, path, last line)
         let mut deferred: Vec<String> = vec![];
+        let mut already: Vec<String> = vec![];
         if ext.file_blocks {
             use crate::fileblocks::Segment;
-            let segs = crate::fileblocks::segments(&content);
+            let mut segs = crate::fileblocks::segments(&content);
+            // Models often stop without closing the fence. For an office file that is a finished
+            // document, not a cut-off one, unless the length limit was hit.
+            if comp.finish_reason != "length" {
+                for s in segs.iter_mut() {
+                    if let Segment::Code { path, lang, truncated, .. } = s {
+                        *truncated &= office::kind_of(path.as_deref().unwrap_or(&format!("x.{lang}"))).is_none();
+                    }
+                }
+            }
             let mut used = vec![false; segs.len()];
             let code_idx: Vec<usize> = segs.iter().enumerate().filter(|(_, s)| matches!(s, Segment::Code { .. })).map(|(i, _)| i).collect();
             let last_line = |c: &str| c.lines().last().unwrap_or("").trim().chars().take(80).collect::<String>();
@@ -427,7 +442,7 @@ pub async fn agent_loop(
                     if awaiting_tries <= 2 && !last_round {
                         messages.push(json!({"role": "assistant", "content": content}));
                         let ext_ = want.rsplit('.').next().unwrap_or("");
-                        messages.push(json!({"role": "user", "content": format!("Write the complete content of {want} now, in one ```{ext_} code block.")}));
+                        messages.push(json!({"role": "user", "content": format!("Write the complete content of {want} now{}, in one ```{ext_} code block.", office::content_hint(&want))}));
                         continue;
                     }
                     awaiting.clear();
@@ -458,6 +473,10 @@ pub async fn agent_loop(
                     // Blocks written in an earlier round, then saved with a later call.
                     None => pending_blocks.pop_front(),
                 };
+                if chosen.is_none() && finished.contains(&want) {
+                    already.push(c.id.clone());
+                    continue;
+                }
                 if chosen.is_none() {
                     // Defer: the next round (no tools) should contain the file's code block.
                     deferred.push(c.id.clone());
@@ -481,7 +500,13 @@ pub async fn agent_loop(
                 if used[i] {
                     continue;
                 }
-                if let Segment::Code { path: Some(p), content: body, append, truncated, .. } = &segs[i] {
+                // A ```pptx / ```docx / ```xlsx block without a file name can only be an office file.
+                let named = match &segs[i] {
+                    Segment::Code { path: Some(p), .. } => Some(p.clone()),
+                    Segment::Code { lang, content, .. } => office::kind_of(&format!("x.{lang}")).map(|k| office::default_name(k, content)),
+                    _ => None,
+                };
+                if let (Some(p), Segment::Code { content: body, append, truncated, .. }) = (&named, &segs[i]) {
                     used[i] = true;
                     let id = format!("call_file_{i}_{}", &db::new_id()[..8]);
                     if *truncated {
@@ -528,11 +553,15 @@ pub async fn agent_loop(
             // instead of saving them. Nudge once.
             if ext.file_blocks && !nudged_empty && !last_round {
                 if let Some(conv) = ext.conversation_id {
-                    if !crate::workspace::has_files(conv) {
+                    let missing = match ext.office {
+                        Some(_) => !out.tools_used.iter().any(|t| t == "ws_write_file" || t == "ws_edit_file"),
+                        None => !crate::workspace::has_files(conv),
+                    };
+                    if missing {
                         nudged_empty = true;
                         on(LoopEvent::Reset);
                         messages.push(json!({"role": "assistant", "content": content}));
-                        messages.push(json!({"role": "user", "content": prompts::NO_FILES_SAVED}));
+                        messages.push(json!({"role": "user", "content": ext.office.map(Kind::nudge).unwrap_or_else(|| prompts::NO_FILES_SAVED.into())}));
                         continue;
                     }
                 }
@@ -568,19 +597,24 @@ pub async fn agent_loop(
                 continue;
             }
             // Offered tools run via their spec; unoffered built-ins are still allowed (respecting read-only).
-            let result = if deferred.contains(&c.id) {
+            let result = if already.contains(&c.id) {
+                Ok(office::DONE.to_string())
+            } else if deferred.contains(&c.id) {
                 let p = args.get("path").and_then(|x| x.as_str()).unwrap_or("the file");
                 let ext_ = p.rsplit('.').next().unwrap_or("");
-                Ok(format!("Ready to save {p}. Now reply with the complete content of {p} in one ```{ext_} code block (no tool call)."))
+                Ok(format!("Ready to save {p}. Now reply with the complete content of {p}{} in one ```{ext_} code block (no tool call).", office::content_hint(p)))
             } else {
                 match offered.iter().find(|t| t.name == c.name) {
                     Some(spec) => tools::execute_spec(&ctx, spec, &args).await,
                     None => tools::execute(&ctx, &c.name, &args).await,
                 }
             };
-            if c.name == "ws_write_file" && !deferred.contains(&c.id) && result.is_ok() {
+            if c.name == "ws_write_file" && !deferred.contains(&c.id) && !already.contains(&c.id) && result.is_ok() {
                 if let Some(p) = args.get("path").and_then(|x| x.as_str()) {
                     written.push(p.to_string());
+                    if result.as_ref().is_ok_and(|r| r.ends_with(office::DONE)) && !truncated_files.iter().any(|(id, _, _)| id == &c.id) {
+                        finished.push(p.trim_start_matches("./").to_string());
+                    }
                 }
             }
             let (ok, mut output) = match result {
@@ -601,6 +635,7 @@ pub async fn agent_loop(
                 repeat_seen.insert(key, raw);
             }
             if let Some((_, path, last)) = truncated_files.iter().find(|(id, _, _)| id == &c.id) {
+                output = output.replace(office::DONE, "");
                 let ext_ = path.rsplit('.').next().unwrap_or("");
                 output.push_str(&format!(
                     "\nWarning: your reply was cut off, so {path} is incomplete (it ends with: {last}). \
@@ -645,6 +680,24 @@ pub fn was_coding(history: &[Message]) -> bool {
             || m.name.as_deref().map(|n| n.starts_with("ws_")).unwrap_or(false)
     });
     prev_user_coding || recent_ws
+}
+
+/// Office file this turn is about. `asked` means the user asked for one now (or says "continue"
+/// before it was saved), so the turn must produce it; otherwise it is a follow-up in a chat that
+/// has only office files.
+pub fn office_turn(query: &str, history: &[Message], files: &[crate::workspace::WsFile]) -> Option<(Kind, bool)> {
+    if let Some(k) = prompts::wants_office(query) {
+        return Some((k, true));
+    }
+    if prompts::is_coding(query, false) || files.iter().any(|f| office::kind_of(&f.path).is_none()) {
+        return None;
+    }
+    if let Some(f) = files.iter().max_by_key(|f| f.modified) {
+        return office::kind_of(&f.path).map(|k| (k, false));
+    }
+    let resume = ["continue", "go on", "go ahead", "yes", "retry", "try again"].iter().any(|w| query.trim().to_lowercase().starts_with(w));
+    let mut users = history.iter().rev().filter(|m| m.role == "user").skip(1);
+    users.next().filter(|_| resume).and_then(|m| prompts::wants_office(&m.content)).map(|k| (k, true))
 }
 
 /// Tools to offer for a chat turn. Pure visual/math requests get no tools, so the
@@ -702,13 +755,18 @@ pub fn plan_turn(
     plan_turn_full(query, has_attachments, false, skill, mcp_tools, mcp_cfgs)
 }
 
+fn wants_export(query: &str) -> bool {
+    let q = query.to_lowercase();
+    ["save", "export", "copy", "desktop", "folder", "store", "move it", "~/"].iter().any(|w| q.contains(w))
+}
+
 /// Coding toolset: workspace files + browser, plus export/type/delete when the message hints at them.
 pub fn coding_tools(query: &str) -> Vec<ToolSpec> {
     let q = query.to_lowercase();
     // ws_write_file takes only a path: the content comes from the code block written before the call
     // (see fileblocks.rs), because small models break JSON when escaping whole files.
     let mut names = vec!["ws_write_file", "ws_edit_file", "ws_read_file", "ws_list_files", "browser_open", "browser_click", "browser_query"];
-    if ["save", "export", "copy", "desktop", "folder", "store", "move it"].iter().any(|w| q.contains(w)) {
+    if wants_export(query) {
         names.push("export_workspace");
     }
     if ["form", "input", "type ", "login", "sign up", "signup", "search box", "field"].iter().any(|w| q.contains(w)) {
@@ -732,6 +790,13 @@ pub fn plan_turn_full(
         let mut v = coding_tools(query);
         let extra: Vec<ToolSpec> = tools::specs(tools::select(query, false, 2)).into_iter().filter(|t| !v.iter().any(|x| x.name == t.name)).collect();
         v.extend(extra);
+        v
+    } else if skill.is_some_and(crate::skills::writes_files) {
+        // The skill brings its own file tools; keep the list short. `save_file` would bypass the project folder.
+        let mut v: Vec<ToolSpec> = tools::specs(tools::select(query, false, 3)).into_iter().filter(|t| t.name != "save_file").collect();
+        if wants_export(query) {
+            v.extend(tools::find("export_workspace").map(ToolSpec::from));
+        }
         v
     } else if skill.is_some() || has_attachments {
         tools::specs(tools::select(query, false, MAX_TOOLS_OFFERED))
@@ -901,6 +966,24 @@ mod tests {
         assert!(was_coding(&[u("hello"), ws, u("continue")]));
         assert!(!was_coding(&[u("what time is it"), a("9am"), u("continue")]));
         assert!(!was_coding(&[u("Build a website")]), "only earlier turns count");
+    }
+
+    #[test]
+    fn office_turns_and_tools() {
+        let f = |p: &str, modified| crate::workspace::WsFile { path: p.into(), size: 1, modified };
+        let h = [msg("user", "Create slides about tea"), msg("assistant", "Which kind?"), msg("user", "continue")];
+        assert_eq!(office_turn("make a deck about tea", &h, &[]), Some((Kind::Slides, true)));
+        assert_eq!(office_turn("continue", &h, &[]), Some((Kind::Slides, true)));
+        assert_eq!(office_turn("what time is it", &h, &[]), None);
+        assert_eq!(office_turn("add a row", &h, &[f("a.docx", 1), f("b.xlsx", 2)]), Some((Kind::Sheet, false)));
+        assert_eq!(office_turn("make it blue", &h, &[f("a.docx", 1), f("index.html", 2)]), None, "website chats stay websites");
+        assert_eq!(office_turn("build a landing page", &h, &[f("a.docx", 1)]), None);
+
+        let sk = Skill { tools: vec!["ws_write_file".into(), "ws_edit_file".into(), "ws_read_file".into()], ..Default::default() };
+        let t = plan_turn("create slides about tea and save them to ~/Documents/tea.pptx", false, Some(&sk), &[], &[]);
+        let names: Vec<&str> = t.iter().map(|t| t.name.as_str()).collect();
+        assert!(names.contains(&"ws_write_file") && names.contains(&"export_workspace") && !names.contains(&"save_file"), "{names:?}");
+        assert!(names.len() <= 7, "{names:?}");
     }
 
     #[test]

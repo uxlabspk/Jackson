@@ -5,6 +5,7 @@ use crate::db::{self, Conversation, Dot, DotRun, Memory, Message, Note, Reminder
 use crate::prompts;
 use crate::scheduler;
 use crate::server;
+use crate::office::Kind;
 use crate::settings::Settings;
 use crate::tools;
 use crate::AppState;
@@ -275,11 +276,25 @@ async fn run_chat(app: AppHandle, state: Arc<AppState>, conversation_id: String,
     let plugins = crate::plugins::load_all(&s.plugins_disabled);
     let all_skills = crate::skills::load_all(&s.skills_disabled, &crate::plugin_skill_dirs(&plugins));
     let (mut skill, last_user) = crate::skills::select(&all_skills, &last_msg.content);
+    let slash = last_msg.content.trim_start().starts_with('/') && skill.is_some();
+    let ws_files = crate::workspace::list(&conversation_id).unwrap_or_default();
+    // Slides, documents and spreadsheets: the matching skill explains the format to the model.
+    let mut office = None;
+    if !slash {
+        if let Some((kind, asked)) = agent::office_turn(&last_user, &history, &ws_files) {
+            if let Some(sk) = all_skills.iter().find(|s| s.enabled && s.id == kind.skill_id()) {
+                skill = Some(sk);
+                office = asked.then_some(kind);
+            }
+        }
+    } else if let Some(sk) = skill {
+        office = [Kind::Slides, Kind::Document, Kind::Sheet].into_iter().find(|k| k.skill_id() == sk.id);
+    }
+    let file_skill = skill.is_some_and(crate::skills::writes_files);
     // Coding turns (including "continue" after one) keep coding mode even before any file is saved.
-    let coding = prompts::is_coding(&last_user, crate::workspace::has_files(&conversation_id))
-        || agent::was_coding(&history);
+    let coding = !file_skill && (prompts::is_coding(&last_user, !ws_files.is_empty()) || agent::was_coding(&history));
     // Keyword skills misfire on long build specs ("minutes", "notes"…): coding turns use only an explicit /skill.
-    if coding && !last_msg.content.trim_start().starts_with('/') {
+    if coding && !slash {
         skill = None;
     }
     if let Some(sk) = skill {
@@ -306,18 +321,18 @@ async fn run_chat(app: AppHandle, state: Arc<AppState>, conversation_id: String,
     let mems = agent::relevant_memories(&state.db, &s, &last_user);
     let offered = agent::plan_turn_full(&last_user, !conv_atts.is_empty(), coding, skill, &mcp_tools, &mcp_cfgs);
     let offered_all = offered.len() >= tools::registry().len();
-    let mut system = prompts::chat_system(&s, &mems, !offered.is_empty(), &last_user);
+    // Diagram and HTML hints would only distract from writing an office file.
+    let mut system = prompts::chat_system(&s, &mems, !offered.is_empty(), if file_skill { "" } else { &last_user });
     if let Some(sk) = skill {
         system.push_str(&crate::skills::prompt_section(sk));
     }
     if coding {
         system.push_str(prompts::coding_hints());
-        if let Ok(files) = crate::workspace::list(&conversation_id) {
-            if !files.is_empty() {
-                let names: Vec<String> = files.iter().take(30).map(|f| f.path.clone()).collect();
-                system.push_str(&format!("Project files now: {}\n", names.join(", ")));
-            }
-        }
+    }
+    let files_mode = coding || file_skill;
+    if files_mode && !ws_files.is_empty() {
+        let names: Vec<String> = ws_files.iter().take(30).map(|f| f.path.clone()).collect();
+        system.push_str(&format!("Project files now: {}\n", names.join(", ")));
     }
     if !conv_atts.is_empty() {
         let names: Vec<&str> = conv_atts.iter().map(|a| a.name.as_str()).collect();
@@ -369,9 +384,10 @@ async fn run_chat(app: AppHandle, state: Arc<AppState>, conversation_id: String,
         mcp: Some(&state.mcp),
         approve: Some(&approve),
         browser: Some(&browser),
-        max_rounds: coding.then_some(agent::CODING_ROUNDS),
-        max_tokens: coding.then_some(coding_tokens),
-        file_blocks: coding,
+        max_rounds: files_mode.then_some(agent::CODING_ROUNDS),
+        max_tokens: files_mode.then_some(coding_tokens),
+        file_blocks: files_mode,
+        office,
     };
 
     let db_ref = &state.db;
@@ -902,12 +918,28 @@ pub fn workspace_info(state: St, conversation_id: String) -> R<WorkspaceInfo> {
 
 #[tauri::command]
 pub fn workspace_read(conversation_id: String, path: String) -> R<String> {
+    if crate::office::kind_of(&path).is_some() {
+        return crate::workspace::read_text(&conversation_id, &path).map_err(e);
+    }
     let p = crate::workspace::resolve(&conversation_id, &path).map_err(e)?;
     let md = std::fs::metadata(&p).map_err(e)?;
     if md.len() > 2 * 1024 * 1024 {
         return Err("file too large to show".into());
     }
     std::fs::read_to_string(&p).map_err(|_| "binary file".to_string())
+}
+
+/// Open an office file from the project folder in the user's own app (LibreOffice, Word…).
+#[tauri::command]
+pub fn workspace_open(conversation_id: String, path: String) -> R<()> {
+    if crate::office::kind_of(&path).is_none() {
+        return Err("only slides, documents and spreadsheets open this way".into());
+    }
+    let p = crate::workspace::resolve(&conversation_id, &path).map_err(e)?;
+    if !p.is_file() {
+        return Err(format!("{path} does not exist"));
+    }
+    tauri_plugin_opener::open_path(&p, None::<&str>).map_err(e)
 }
 
 /// Run the agent browser from the UI's "Test" button.

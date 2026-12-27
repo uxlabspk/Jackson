@@ -134,6 +134,11 @@ Event `agent://event`, payload `{ run_id, conversation_id, kind, data }`, where 
   - Standard `{"mcpServers": {…}}` JSON can be imported.
 - **Plugins**: `~/.local/share/jackson/plugins/<name>/plugin.json` bundles skills, MCP servers (disabled until the user enables them) and dot templates. They are installed by copying a folder. Plugins can't run code of their own; only MCP servers the user enables run.
 
+### Phase 5d: Office files
+- **Slides, documents, spreadsheets**: the model writes Markdown (`.pptx`, `.docx`) or CSV (`.xlsx`) in a fenced block; Rust builds the real file. No office suite, Python or cloud service is needed.
+- Three starter skills (`slides`, `documents`, `spreadsheets`) teach the format. The user can edit, disable or delete them.
+- Not supported yet: images and charts inside files, and reading or editing existing `.pptx`/`.xlsx` files.
+
 ### Phase 6: Packaging
 - `npm run tauri build`: RPM for Fedora, plus docs.
 

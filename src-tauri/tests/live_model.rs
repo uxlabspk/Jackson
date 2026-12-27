@@ -306,3 +306,62 @@ async fn live_long_spec_site() {
     println!("static check:\n{check}");
     jackson_lib::workspace::remove_all(&conv.id).ok();
 }
+
+/// Slides, a spreadsheet and a document from one-line requests, as `run_chat` sets them up.
+/// Files are left in the temp folder for inspection. JACKSON_TEST_OFFICE picks one (pptx, xlsx or docx).
+#[tokio::test]
+async fn live_office_files() {
+    use jackson_lib::{office, skills, workspace};
+    let Some((db, http, mut s)) = setup() else { return };
+    s.ctx_size = std::env::var("JACKSON_TEST_CTX").ok().and_then(|v| v.parse().ok()).unwrap_or(8192);
+    let base = std::env::temp_dir().join("jackson-live-office");
+    std::env::set_var("JACKSON_WORKSPACE_DIR", base.join("ws"));
+    std::env::set_var("JACKSON_DATA_DIR", base.join("data"));
+    skills::seed_office().unwrap();
+    let all = skills::load_all(&[], &[]);
+    let only = std::env::var("JACKSON_TEST_OFFICE").unwrap_or_default();
+    for (q, follow) in [
+        ("Create a 5-slide presentation about the water cycle for school kids", "Add one more slide with three quiz questions"),
+        ("Make an Excel monthly budget with rent, food, transport and savings, planned vs actual, with totals", "Add a row for internet: planned 40, actual 35"),
+        ("Write a one-page Word document: a proposal to start a book club at work", "Change the title to 'Pages at Work'"),
+    ] {
+        let kind = prompts::wants_office(q).unwrap();
+        if !only.is_empty() && only != kind.ext() {
+            continue;
+        }
+        let sk = all.iter().find(|x| x.id == kind.skill_id()).unwrap();
+        let conv = format!("live-{}", kind.ext());
+        workspace::remove_all(&conv).unwrap();
+        let mut history = vec![];
+        for (turn, q) in [q, follow].into_iter().enumerate() {
+            history.push(json!({"role": "user", "content": q}));
+            let offered = agent::plan_turn(q, false, Some(sk), &[], &[]);
+            let mut sys = prompts::chat_system(&s, &[], true, "") + &skills::prompt_section(sk);
+            let files = workspace::list(&conv).unwrap();
+            if !files.is_empty() {
+                sys.push_str(&format!("Project files now: {}\n", files.iter().map(|f| f.path.clone()).collect::<Vec<_>>().join(", ")));
+            }
+            let mut msgs = vec![json!({"role": "system", "content": sys})];
+            msgs.extend(history.iter().cloned());
+            let ext = agent::AgentExt {
+                conversation_id: Some(&conv), file_blocks: true, max_rounds: Some(agent::CODING_ROUNDS),
+                max_tokens: Some(3072), office: (turn == 0).then_some(kind), ..Default::default()
+            };
+            let mut sink = |ev: agent::LoopEvent<'_>| match ev {
+                agent::LoopEvent::Reset => println!("  [reset]"),
+                agent::LoopEvent::ToolCall { name, args, .. } => println!("  -> {name} {}", args.to_string().chars().take(300).collect::<String>()),
+                agent::LoopEvent::ToolResult { ok, output, .. } => println!("     {ok} {}", output.chars().take(300).collect::<String>()),
+                _ => {}
+            };
+            let t = std::time::Instant::now();
+            let out = agent::agent_loop(&db, &http, &s, msgs, offered, false, &ext, Arc::new(AtomicBool::new(false)), &mut sink).await.unwrap();
+            println!("Q: {q}\nA: {}\n[{:.0}s, {:?}]", out.content, t.elapsed().as_secs_f64(), out.tools_used);
+            history.push(json!({"role": "assistant", "content": out.content}));
+            let files = workspace::list(&conv).unwrap();
+            assert!(files.iter().any(|f| office::kind_of(&f.path) == Some(kind)), "no {} file: {files:?}", kind.ext());
+            for f in &files {
+                println!("---- {} ({} bytes)\n{}\n----", f.path, f.size, workspace::read_text(&conv, &f.path).unwrap_or_default());
+            }
+        }
+    }
+}

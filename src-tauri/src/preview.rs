@@ -158,6 +158,13 @@ async fn handle(mut sock: TcpStream, token: String, waiters: Waiters) {
             return;
         }
     };
+    // Office files are binary: `?preview` shows the page built alongside them.
+    if target.split_once('?').map(|(_, q)| q.split('&').any(|p| p == "preview")).unwrap_or(false) {
+        if let Ok(html) = workspace::office_preview(conv, &rel) {
+            respond(&mut sock, 200, "OK", "text/html; charset=utf-8", html.as_bytes(), head_only).await;
+            return;
+        }
+    }
     match tokio::fs::read(&file).await {
         Ok(bytes) => respond(&mut sock, 200, "OK", content_type(&rel), &bytes, head_only).await,
         Err(_) => {

@@ -4,6 +4,7 @@ pub mod agent;
 pub mod attachments;
 pub mod browser;
 pub mod preview;
+pub mod office;
 pub mod workspace;
 pub mod commands;
 pub mod db;
@@ -153,7 +154,7 @@ pub fn run() {
         preview: tauri::async_runtime::block_on(preview::PreviewServer::start()).expect("preview server"),
         browser: browser::LiveBrowser::default(),
     });
-    if let Err(e) = skills::seed() {
+    if let Err(e) = skills::seed().and_then(|_| skills::seed_office()) {
         eprintln!("could not seed skills: {e}");
     }
     let _ = state.db.cleanup_orphan_attachments();
@@ -333,6 +334,7 @@ pub fn run() {
             commands::workspace_info,
             commands::workspace_read,
             commands::workspace_test,
+            commands::workspace_open,
             commands::workspace_export,
         ])
         .build(tauri::generate_context!())

@@ -149,7 +149,81 @@ fn check_quota(conversation_id: &str, adding: u64) -> Result<()> {
     Ok(())
 }
 
+/// Hidden companion of an office file: its text source (`src`), preview page (`html`) or the hash
+/// of the file as Jackson last built it (`sum`).
+fn office_part(conversation_id: &str, rel: &str, part: &str) -> Result<PathBuf> {
+    Ok(root(conversation_id)?.join(".office").join(format!("{}.{part}", clean_rel(rel)?.to_string_lossy())))
+}
+
+fn hash(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Build a `.pptx`, `.docx` or `.xlsx` from its text source and keep that source for later edits.
+fn write_office(conversation_id: &str, rel: &str, kind: crate::office::Kind, source: &str) -> Result<String> {
+    if source.len() > MAX_FILE_BYTES {
+        bail!("file would exceed 1 MB");
+    }
+    let p = resolve(conversation_id, rel)?;
+    let built = crate::office::build(kind, source)?;
+    check_quota(conversation_id, built.bytes.len() as u64)?;
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    // The user may have edited the file in their office app: never overwrite that work.
+    let mut kept = String::new();
+    let sum = office_part(conversation_id, rel, "sum")?;
+    if let (Ok(now), Ok(before)) = (std::fs::read(&p), std::fs::read_to_string(&sum)) {
+        if hash(&now) != before {
+            let stem = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
+            let copy = (1..)
+                .map(|n| p.with_file_name(format!("{stem}-edited{}.{}", if n == 1 { String::new() } else { format!("-{n}") }, kind.ext())))
+                .find(|c| !c.exists())
+                .unwrap();
+            std::fs::rename(&p, &copy)?;
+            kept = format!(" The user had changed the old file, so it was kept as {}; tell them.", copy.file_name().unwrap_or_default().to_string_lossy());
+        }
+    }
+    std::fs::write(&p, &built.bytes)?;
+    std::fs::create_dir_all(sum.parent().unwrap_or(&sum))?;
+    std::fs::write(&sum, hash(&built.bytes))?;
+    std::fs::write(office_part(conversation_id, rel, "src")?, source)?;
+    std::fs::write(office_part(conversation_id, rel, "html")?, &built.html)?;
+    let mut out = format!("Saved {} ({}). The user sees a preview.{kept}", clean_rel(rel)?.to_string_lossy(), built.summary);
+    if built.warnings.is_empty() {
+        out.push(' ');
+        out.push_str(crate::office::DONE);
+    } else {
+        out.push_str(&format!("\nFix these with ws_edit_file:\n- {}", built.warnings.join("\n- ")));
+    }
+    Ok(out)
+}
+
+/// Text of a workspace file; for office files, the source Jackson built them from.
+pub fn read_text(conversation_id: &str, rel: &str) -> Result<String> {
+    if crate::office::kind_of(rel).is_some() {
+        let p = office_part(conversation_id, rel, "src")?;
+        return std::fs::read_to_string(p).map_err(|_| anyhow!("{rel} does not exist, or was not made by Jackson"));
+    }
+    std::fs::read_to_string(resolve(conversation_id, rel)?).map_err(|_| anyhow!("{rel} does not exist"))
+}
+
+/// Preview page of an office file.
+pub fn office_preview(conversation_id: &str, rel: &str) -> Result<String> {
+    Ok(std::fs::read_to_string(office_part(conversation_id, rel, "html")?)?)
+}
+
 pub fn write(conversation_id: &str, rel: &str, content: &str, append: bool) -> Result<String> {
+    if let Some(kind) = crate::office::kind_of(rel) {
+        let mut before = if append { read_text(conversation_id, rel).unwrap_or_default() } else { String::new() };
+        // Asked to continue, small models often write the whole file again: replace, don't duplicate.
+        let first = |t: &str| t.lines().map(str::trim).find(|l| l.starts_with("# ")).map(str::to_lowercase);
+        if first(&before).is_some() && first(&before) == first(content) {
+            before.clear();
+        }
+        return write_office(conversation_id, rel, kind, &format!("{before}{}{content}", if before.is_empty() || before.ends_with('\n') { "" } else { "\n" }));
+    }
     let p = resolve(conversation_id, rel)?;
     let existing = if append && p.is_file() { std::fs::metadata(&p)?.len() as usize } else { 0 };
     if existing + content.len() > MAX_FILE_BYTES {
@@ -180,7 +254,7 @@ pub fn write(conversation_id: &str, rel: &str, content: &str, append: bool) -> R
 /// Replace one exact occurrence of `old` with `new` (small-model-friendly editing).
 pub fn edit(conversation_id: &str, rel: &str, old: &str, new: &str) -> Result<String> {
     let p = resolve(conversation_id, rel)?;
-    let text = std::fs::read_to_string(&p).map_err(|_| anyhow!("{rel} does not exist; create it with ws_write_file"))?;
+    let text = read_text(conversation_id, rel).map_err(|_| anyhow!("{rel} does not exist; create it with ws_write_file"))?;
     if old.is_empty() {
         bail!("old_text is empty");
     }
@@ -209,6 +283,9 @@ pub fn edit(conversation_id: &str, rel: &str, old: &str, new: &str) -> Result<St
         }
         n => bail!("old_text appears {n} times in {rel}; include more surrounding text so it is unique"),
     };
+    if let Some(kind) = crate::office::kind_of(rel) {
+        return write_office(conversation_id, rel, kind, &updated);
+    }
     if updated.len() > MAX_FILE_BYTES {
         bail!("file would exceed 1 MB");
     }
@@ -217,8 +294,7 @@ pub fn edit(conversation_id: &str, rel: &str, old: &str, new: &str) -> Result<St
 }
 
 pub fn read(conversation_id: &str, rel: &str, offset: usize, max: usize) -> Result<String> {
-    let p = resolve(conversation_id, rel)?;
-    let text = std::fs::read_to_string(&p).map_err(|_| anyhow!("{rel} does not exist"))?;
+    let text = read_text(conversation_id, rel)?;
     let total = text.chars().count();
     let chunk: String = text.chars().skip(offset).take(max).collect();
     let end = offset + chunk.chars().count();
@@ -235,6 +311,9 @@ pub fn delete(conversation_id: &str, rel: &str) -> Result<String> {
         std::fs::remove_dir_all(&p)?;
     } else if p.is_file() {
         std::fs::remove_file(&p)?;
+        for part in ["src", "html", "sum"] {
+            let _ = std::fs::remove_file(office_part(conversation_id, rel, part)?);
+        }
     } else {
         bail!("{rel} does not exist");
     }
@@ -303,6 +382,14 @@ pub fn export_to(conversation_id: &str, dest: &str, overwrite: bool) -> Result<S
     if files.is_empty() {
         bail!("the workspace is empty; nothing to save");
     }
+    // "Save it as ~/Documents/talk.pptx": one file under that name, not a folder called talk.pptx.
+    if let Some(kind) = crate::office::kind_of(dest) {
+        let same: Vec<&WsFile> = files.iter().filter(|f| crate::office::kind_of(&f.path) == Some(kind)).collect();
+        let name = dest.rsplit('/').next().unwrap_or(dest);
+        let pick = same.iter().find(|f| f.path == name).or_else(|| same.iter().max_by_key(|f| f.modified));
+        let Some(f) = pick else { bail!("there is no .{} file in this project", kind.ext()) };
+        return save_external_bytes(dest, &std::fs::read(root(conversation_id)?.join(&f.path))?, overwrite);
+    }
     let target = external_path(dest)?;
     let root = root(conversation_id)?;
     let clashes: Vec<&WsFile> = files.iter().filter(|f| target.join(&f.path).exists()).collect();
@@ -326,6 +413,14 @@ pub fn export_to(conversation_id: &str, dest: &str, overwrite: bool) -> Result<S
 
 /// Write one file outside the workspace (e.g. "save that snippet to ~/Documents/notes.md").
 pub fn save_external(path: &str, content: &str, overwrite: bool) -> Result<String> {
+    match crate::office::kind_of(path) {
+        // Text saved under an office name becomes a real office file.
+        Some(kind) => save_external_bytes(path, &crate::office::build(kind, content)?.bytes, overwrite),
+        None => save_external_bytes(path, content.as_bytes(), overwrite),
+    }
+}
+
+fn save_external_bytes(path: &str, content: &[u8], overwrite: bool) -> Result<String> {
     let p = external_path(path)?;
     if p.is_dir() {
         bail!("{} is a folder; give a file name", p.display());
@@ -346,6 +441,32 @@ pub fn save_external(path: &str, content: &str, overwrite: bool) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn office_files_are_built_edited_and_protected() {
+        let c = "ws-office";
+        let _ = remove_all(c);
+        let m = write(c, "talk.pptx", "# Talk\nHi\n## One\n- a", false).unwrap();
+        assert!(m.contains("2 slides"), "{m}");
+        let file = root(c).unwrap().join("talk.pptx");
+        assert!(std::fs::read(&file).unwrap().starts_with(b"PK"));
+        assert_eq!(list(c).unwrap().len(), 1, "source and preview stay hidden");
+        assert!(write(c, "talk.pptx", "## Two\n- b", true).unwrap().contains("3 slides"));
+        assert!(write(c, "talk.pptx", "# Talk\nHi\n## One\n- a\n## Two\n- b", true).unwrap().contains("3 slides"), "a full rewrite is not appended");
+        assert!(edit(c, "talk.pptx", "- b", "- better").unwrap().contains("3 slides"));
+        assert!(read(c, "talk.pptx", 0, 500).unwrap().contains("- better"));
+        assert!(office_preview(c, "talk.pptx").unwrap().contains("better"));
+        // Changed in PowerPoint or LibreOffice: the user's version is kept.
+        std::fs::write(&file, b"PK user edit").unwrap();
+        assert!(write(c, "talk.pptx", "## New\n- c", false).unwrap().contains("talk-edited.pptx"));
+        assert_eq!(std::fs::read(file.with_file_name("talk-edited.pptx")).unwrap(), b"PK user edit");
+        // A broken source reports the problem and leaves the file alone.
+        assert!(write(c, "talk.pptx", " ", false).is_err());
+        assert!(read(c, "talk.pptx", 0, 500).unwrap().contains("## New"));
+        delete(c, "talk.pptx").unwrap();
+        assert!(read(c, "talk.pptx", 0, 10).is_err());
+        remove_all(c).unwrap();
+    }
 
     #[test]
     fn sandbox_paths() {

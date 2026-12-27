@@ -332,6 +332,7 @@ export const api = {
   workspaceRead: (conversationId: string, path: string) => invoke<string>("workspace_read", { conversationId, path }),
   workspaceTest: (conversationId: string, path?: string, width?: number) =>
     invoke<string>("workspace_test", { conversationId, path: path ?? null, width: width ?? null }),
+  workspaceOpen: (conversationId: string, path: string) => invoke<void>("workspace_open", { conversationId, path }),
   workspaceExport: (conversationId: string, destination: string, overwrite: boolean) =>
     invoke<string>("workspace_export", { conversationId, destination, overwrite }),
 

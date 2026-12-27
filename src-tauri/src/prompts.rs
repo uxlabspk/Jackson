@@ -40,6 +40,13 @@ pub fn is_coding(query: &str, has_workspace: bool) -> bool {
     has_workspace || wants(query, CODING_WORDS)
 }
 
+/// Is this a request for slides, a document or a spreadsheet rather than a website?
+pub fn wants_office(query: &str) -> Option<crate::office::Kind> {
+    // "A one-page Word document" is about length, not about a one-page website.
+    let site_words: Vec<&str> = CODING_WORDS.iter().copied().filter(|w| !matches!(*w, "one-page" | "single page")).collect();
+    crate::office::intent(query).filter(|_| crate::office::wins_over(query, &site_words))
+}
+
 pub fn coding_hints() -> &'static str {
     "\nCoding workspace: this chat has its own project folder and the user sees a live preview of it.\n\
      - Build websites as plain HTML, CSS and JavaScript (no build tools or frameworks unless asked). \
@@ -169,6 +176,8 @@ mod tests {
         assert!(is_coding("build me a landing page for my bakery", false));
         assert!(is_coding("make the button blue", true));
         assert!(!is_coding("what's the time", false));
+        assert_eq!(wants_office("Write a one-page Word document about bees"), Some(crate::office::Kind::Document));
+        assert_eq!(wants_office("build a website with a slides section"), None);
         assert!(!render_hints("create a landing page").contains("```html"), "coding requests use the workspace, not html blocks");
         let v = chat_system(&s, &[], true, "draw a flowchart of login");
         assert!(v.contains("```mermaid"));
